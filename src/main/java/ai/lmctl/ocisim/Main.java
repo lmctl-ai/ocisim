@@ -7,7 +7,6 @@ import io.quarkus.runtime.annotations.QuarkusMain;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.Map;
 
 /** CLI and configuration overlay on upstream floci-oci before Quarkus starts. */
 @QuarkusMain
@@ -17,11 +16,11 @@ public final class Main {
             {
               "ok": false,
               "error": {
-                "kind": ${kind},
-                "message": ${message}
+                "kind": %s,
+                "message": %s
               }
             }
-            """;
+            """.stripTrailing();
 
     private Main() {}
 
@@ -158,22 +157,25 @@ public final class Main {
         return fallback;
     }
 
-    static String renderJsonTemplate(String template, Map<String, String> values) {
+    static String jsonString(String value) {
         try {
-            String rendered = template;
-            for (Map.Entry<String, String> entry : values.entrySet()) {
-                String jsonLiteral = JSON_MAPPER.writeValueAsString(entry.getValue());
-                rendered = rendered.replace("${" + entry.getKey() + "}", jsonLiteral);
-            }
-            return rendered.replaceAll("\\s*\\n\\s*", "");
+            return JSON_MAPPER.writeValueAsString(value == null ? "" : value);
         } catch (Exception e) {
-            return "{\"ok\":false,\"error\":{\"kind\":\"runtime\",\"message\":\"template error\"}}";
+            throw new IllegalStateException("JSON string serialization failed", e);
         }
     }
 
+    static String renderJsonTemplate(String template, String... values) {
+        Object[] encoded = new Object[values.length];
+        for (int i = 0; i < values.length; i++) {
+            encoded[i] = jsonString(values[i]);
+        }
+        return template.formatted(encoded);
+    }
+
     private static void failure(String kind, String message, int code) {
-        // Messages are fixed strings rendered through a JSON-escaping text block template.
-        System.out.println(renderJsonTemplate(CLI_ERROR_TEMPLATE, Map.of("kind", kind, "message", message)));
+        // Messages are rendered in a single pass through a JSON-escaping text block template.
+        System.out.println(renderJsonTemplate(CLI_ERROR_TEMPLATE, kind, message));
         System.exit(code);
     }
 }

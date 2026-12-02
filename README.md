@@ -44,7 +44,8 @@ verifying RSA signatures or enforcing IAM policies.
 
 Pass `--auth enforce --auth-config auth.json` (or set `OCISIM_AUTH=enforce` /
 `SIM_AUTH=enforce` and `OCISIM_AUTH_CONFIG=auth.json` / `SIM_AUTH_CONFIG=auth.json`)
-to enable full two-layer enforcement:
+to enable full two-layer enforcement. Passing `--auth-config` in `--auth open`
+mode is rejected with exit code `2` (`--auth-config requires --auth enforce`):
 
 1. **Layer 1 — Authentication (`401 NotAuthenticated`)**:
    - Verifies draft-cavage OCI HTTP signatures (`Authorization: Signature version="1",keyId="<tenancy>/<user>/<fingerprint>",algorithm="rsa-sha256",headers="...",signature="<base64>"`) against the caller's configured 2048-bit RSA public key.
@@ -105,7 +106,8 @@ lmoci os delete-bucket app-data --endpoint http://127.0.0.1:4599
 
 [`examples/templates.lms`](examples/templates.lms) demonstrates template-driven
 `lmscript` + `lmoci` integration against `ocisim` in both `--auth open` and
-`--auth enforce` modes:
+`--auth enforce` modes (requires `lmscript >= 0.2.501` or `lmscript-mono >= 2026-12-01`;
+engines `<= 0.2.444` are not supported):
 
 - **JSON templates (`_json_` blocks)**:
   - Authors initial and rotated `--auth-config` JSON documents (`credentials`,

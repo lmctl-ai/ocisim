@@ -1,15 +1,21 @@
-# Wave 12/13 template-driven integration for ocisim + lmoci.
+# Wave 12/13/14 template-driven integration for ocisim + lmoci.
+# Requires lmscript >= 0.2.501 (or lmscript-mono >= 2026-12-01); engines <= 0.2.444 are not supported.
 # Demonstrates:
-#   1. _json_ template blocks (multi-line, comments, standalone typed values, in-string quote/backslash/unicode/literal-${opaque} interpolation)
+#   1. _json_ template blocks (.value() unwrap, multi-line, comments, standalone typed values, in-string hostile interpolation)
 #   2. expand() for non-JSON text (URLs, Object Storage keys, Stream partition keys, OCI keyIds, OCI IAM policy statements)
 #   3. lmcode execution against a manifest-capable lmoci host (Object Storage, IAM, Queue, Streaming)
 #   4. Enforced auth + policy rotation (initial _json_ auth_config vs rotated _json_ auth_config)
 
-mode = coalesce(ARGV[0], "full");
-work_dir = coalesce(ARGV[1], ".");
-lmoci_bin = coalesce(ARGV[2], "lmoci");
-open_port = coalesce(ARGV[3], "4599");
-enforce_port = coalesce(ARGV[4], "4600");
+mode = "full";
+if (len(ARGV) > 0) { mode = ARGV[0]; }
+work_dir = ".";
+if (len(ARGV) > 1) { work_dir = ARGV[1]; }
+lmoci_bin = "lmoci";
+if (len(ARGV) > 2) { lmoci_bin = ARGV[2]; }
+open_port = "4599";
+if (len(ARGV) > 3) { open_port = ARGV[3]; }
+enforce_port = "4600";
+if (len(ARGV) > 4) { enforce_port = ARGV[4]; }
 
 tenancy_id = "ocid1.tenancy.oc1..flocilocaltenancy0000000000000000000000000000000000000000";
 admin_user = "ocid1.user.oc1..templateadmin000000000000000000000000000000000000000000";
@@ -68,8 +74,14 @@ wrong_priv_path = path_join(work_dir, "wrong-private.pem");
 auth_config_path = path_join(work_dir, "templated-auth-config.json");
 rotated_auth_config_path = path_join(work_dir, "templated-auth-config-rotated.json");
 
-admin_pub_pem = if_else(file_exists(admin_pub_path), trim(read_file(admin_pub_path)), "PUBLIC_KEY_PLACEHOLDER");
-reader_pub_pem = if_else(file_exists(reader_pub_path), trim(read_file(reader_pub_path)), "PUBLIC_KEY_PLACEHOLDER");
+admin_pub_pem = "PUBLIC_KEY_PLACEHOLDER";
+if (file_exists(admin_pub_path)) {
+  admin_pub_pem = trim(read_file(admin_pub_path));
+}
+reader_pub_pem = "PUBLIC_KEY_PLACEHOLDER";
+if (file_exists(reader_pub_path)) {
+  reader_pub_pem = trim(read_file(reader_pub_path));
+}
 
 reader_allowed_actions = ["oci:os:Get*", "oci:os:Head*", "oci:os:List*"];
 reader_allowed_resources = ["namespace:*", bucket_resource_glob, object_resource_glob];
@@ -153,12 +165,11 @@ rotated_auth_config = rotated_auth_config.value();
 assert(!contains(json_stringify(auth_config), "${"), "auth_config contains leftover placeholder");
 assert(!contains(json_stringify(rotated_auth_config), "${"), "rotated_auth_config contains leftover placeholder");
 
-write_json(auth_config_path, auth_config, 2);
-write_json(rotated_auth_config_path, rotated_auth_config, 2);
-assert(file_exists(auth_config_path), "auth_config file must be written");
-assert(file_exists(rotated_auth_config_path), "rotated_auth_config file must be written");
-
 if (mode == "prepare-auth") {
+  write_json(auth_config_path, auth_config, 2);
+  write_json(rotated_auth_config_path, rotated_auth_config, 2);
+  assert(file_exists(auth_config_path), "auth_config file must be written");
+  assert(file_exists(rotated_auth_config_path), "rotated_auth_config file must be written");
   println(json_stringify({
     ok: true,
     phase: "prepare-auth",
@@ -233,7 +244,6 @@ stream_event_payload = _json_;
   "count": ${batch_count},
   "tags": ${tags},
   "freeformTags": ${freeform_tags},
-  "rawMarker": ${pipeline_quote},
   "note": "streamed by ${pipeline_quote} in ${env_name}"
 }
 end _json_
@@ -252,7 +262,7 @@ assert(!contains(replace(manifest_json_text, "${opaque}", ""), "${"), "manifest 
 assert(contains(queue_event_text, "${opaque}"), "queue payload must keep literal ${opaque}");
 assert(!contains(replace(queue_event_text, "${opaque}", ""), "${"), "queue payload has leftover placeholder");
 assert(contains(stream_event_text, "${opaque}"), "stream payload must keep literal ${opaque}");
-assert(!contains(replace(replace(stream_event_text, "${opaque}", ""), "${opaque}", ""), "${"), "stream payload has leftover placeholder");
+assert(!contains(replace(stream_event_text, "${opaque}", ""), "${"), "stream payload has leftover placeholder");
 
 if (mode == "rotated-verify") {
   # After ocisim restarts with rotated_auth_config:

@@ -114,7 +114,7 @@ public final class AuthConfig {
         }
         if ("open".equals(mode)) {
             if (file != null && !file.isBlank()) {
-                parseFile(file);
+                throw new IllegalArgumentException("--auth-config requires --auth enforce");
             }
             current = null;
             return;

@@ -80,9 +80,11 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24'
-      - name: Install current lmscript compiler in a private prefix
+      - name: Install pinned lmscript compiler in a private prefix
+        env:
+          LMCTL_NPM_VERSION: '0.2.501'
         run: |
-          npm install --prefix "$RUNNER_TEMP/compiler" --no-save --package-lock=false @lmctl-ai/lmctl@latest
+          npm install --prefix "$RUNNER_TEMP/compiler" --no-save --package-lock=false "@lmctl-ai/lmctl@${LMCTL_NPM_VERSION}"
           echo "$RUNNER_TEMP/compiler/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Build native executable from verified source
         run: python scripts/build.py --native

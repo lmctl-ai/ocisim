@@ -76,9 +76,14 @@ with tempfile.TemporaryDirectory(prefix='ocisim-cli-test-') as tmp:
         ['serve', '--auth', 'enforce', '--auth-config', str(bad_json)],
         ['serve', '--auth', 'enforce', '--auth-config', str(empty_creds)],
         ['serve', '--auth', 'enforce', '--auth-config', str(bad_policy)],
+        ['serve', '--auth', 'open', '--auth-config', str(empty_creds)],
+        ['serve', '--auth-config', str(empty_creds)],
     ]:
         payload = json.loads(run(args, 2))
         assert payload['ok'] is False and payload['error']['kind'] == 'usage', (args, payload)
+
+    open_cfg_payload = json.loads(run(['serve', '--auth', 'open', '--auth-config', str(empty_creds)], 2))
+    assert open_cfg_payload['ok'] is False and open_cfg_payload['error']['message'] == '--auth-config requires --auth enforce', open_cfg_payload
 
     env_payload_1 = json.loads(run(['serve'], 2, extra_env={'OCISIM_AUTH': 'bogus'}))
     assert env_payload_1['ok'] is False and env_payload_1['error']['message'] == 'auth must be open or enforce'
@@ -86,4 +91,7 @@ with tempfile.TemporaryDirectory(prefix='ocisim-cli-test-') as tmp:
     env_payload_2 = json.loads(run(['serve'], 2, extra_env={'SIM_AUTH': 'enforce'}))
     assert env_payload_2['ok'] is False and env_payload_2['error']['message'] == 'invalid or unreadable auth config'
 
-print('CLI: 24 checks passed')
+    env_payload_3 = json.loads(run(['serve'], 2, extra_env={'OCISIM_AUTH_CONFIG': str(empty_creds)}))
+    assert env_payload_3['ok'] is False and env_payload_3['error']['message'] == '--auth-config requires --auth enforce', env_payload_3
+
+print('CLI: 28 checks passed')

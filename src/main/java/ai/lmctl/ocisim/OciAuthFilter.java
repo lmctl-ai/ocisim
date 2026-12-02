@@ -39,10 +39,10 @@ public class OciAuthFilter implements ContainerRequestFilter {
             "Authorization failed or requested resource not found.";
     private static final String OCI_ERROR_TEMPLATE = """
             {
-              "code": ${code},
-              "message": ${message}
+              "code": %s,
+              "message": %s
             }
-            """;
+            """.stripTrailing();
 
     @Override
     public void filter(ContainerRequestContext ctx) {
@@ -211,7 +211,7 @@ public class OciAuthFilter implements ContainerRequestFilter {
     }
 
     private static void reject(ContainerRequestContext ctx, int status, String code, String message) {
-        String body = Main.renderJsonTemplate(OCI_ERROR_TEMPLATE, Map.of("code", code, "message", message));
+        String body = Main.renderJsonTemplate(OCI_ERROR_TEMPLATE, code, message);
         ctx.abortWith(Response.status(status)
                 .type(MediaType.APPLICATION_JSON)
                 .entity(body)
