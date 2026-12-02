@@ -108,24 +108,31 @@ lmoci os delete-bucket app-data --endpoint http://127.0.0.1:4599
 `--auth enforce` modes:
 
 - **JSON templates (`_json_` blocks)**:
-  - Authors the `--auth-config` JSON document (`credentials`, `groups`,
-    `statements`, `policy.Statement`) with typed context variables (`${expr}`
-    standalone for arrays/objects/numbers, `${expr}` inside strings with
-    automatic JSON string escaping) and writes it via `write_json(...)`.
-  - Authors structured Object Storage and Queue event JSON payloads containing
-    quotes (`"`) and Unicode (`"OCI \"Quoted\" Pipeline — 雪 / 🚀"`).
+  - Authors initial and rotated `--auth-config` JSON documents (`credentials`,
+    `groups`, `statements`, `policy.Statement`) with typed context variables
+    (`${expr}` standalone for arrays/objects/numbers, `${expr}` inside strings
+    with automatic JSON string escaping), unwraps opaque `_json_` Data via
+    `.value()`, verifies no unexpanded `${` placeholders remain, and writes them
+    via `write_json(...)`.
+  - Authors structured Object Storage, Queue, and Streaming JSON payloads
+    containing a hostile-content fixture with quotes (`"`), backslash (`\`),
+    Unicode (`雪 / 🚀`), and a literal `${opaque}` marker, asserted byte-identical
+    after each round trip.
 - **Non-JSON text templates (`expand()`)**:
-  - Expands URLs, Object Storage hierarchy keys (`tenants/${tenant_slug}/...`),
-    OCI `keyId`s (`${tenancy_id}/${user_id}/${fingerprint}`), and OCI IAM policy
-    statements (`Allow group ${writer_group} to manage ...`).
+  - Expands URLs, Object Storage hierarchy keys (`tenants/${env}/${svc}/...`),
+    Streaming partition keys, OCI `keyId`s (`${tenancy}/${user}/${fp}`), and OCI
+    IAM policy statements (`Allow group ${grp} to ...`).
 - **Typed `_lmcode_` + CLI verification**:
-  - Compiles and executes an embedded `_lmcode_` program via `run_lmcode` and `lmoci --lmcode` driving
-    5 representative OCI workflows (IAM compartment + policy analysis, bucket
-    creation, JSON object put/get/list/rename, Queue message put/receive/delete,
-    and run ledger cleanup).
-  - Exercises both `--auth open` and `--auth enforce`, verifying allowed writes,
-    allowed reads, `403 NotAuthorizedOrNotFound` policy denials, and `401
-    NotAuthenticated` signature failures.
+  - Compiles and executes an embedded `_lmcode_` program via `run_lmcode` and
+    `lmoci --lmcode` driving 6 representative OCI workflows (IAM compartment +
+    policy analysis, bucket creation, JSON object put/get/list/rename, Queue
+    message put/receive/delete, Streaming stream create/put/cursor/consume, and
+    run ledger cleanup).
+  - Exercises `--auth open`, `--auth enforce`, 1-bit-flipped OCI HTTP signature
+    rejection (`401 NotAuthenticated`), wrong-key rejection (`401`), policy
+    denials (`403 NotAuthorizedOrNotFound`), and live policy rotation (restarting
+    `ocisim` with the rotated `_json_` auth-config so the same `TemplateReaders`
+    `get-object` call flips from allowed to `403 NotAuthorizedOrNotFound`).
 
 ## Build and test
 
@@ -151,7 +158,7 @@ python3 scripts/test-integration.py dist/quarkus-app/quarkus-run.jar
 without network access.
 
 `scripts/test-integration.py` downloads and SHA-256-verifies the pinned
-`lmctl-ai/lmoci` `v0.1.0` release binary for the host platform and runs offline
+`lmctl-ai/lmoci` `v0.2.17` release binary for the host platform and runs offline
 against `ocisim` on an OS-assigned loopback port. It verifies:
 - Occupied-port startup failure (exit code `3` with JSON error envelope)
 - Health endpoint (`GET /_floci-oci/health`) in both open and enforce modes

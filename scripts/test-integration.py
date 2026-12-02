@@ -54,28 +54,28 @@ USER = 'ocid1.user.oc1..flocilocaluser000000000000000000000000000000000000000000
 FINGERPRINT = 'aa:bb:cc:dd:ee:ff:00:11:22:33:44:55:66:77:88:99'
 TENANCY_B = 'ocid1.tenancy.oc1..secondlocaltenancy000000000000000000000000000000000000000'
 
-# Pinned lmctl-ai/lmoci v0.1.0 release binaries and SHA-256 checksums across all 5 platforms.
-LMOCI_VERSION = 'v0.1.0'
+# Pinned lmctl-ai/lmoci v0.2.17 release binaries and SHA-256 checksums across all 5 platforms.
+LMOCI_VERSION = 'v0.2.17'
 LMOCI_ASSETS = {
     ('linux', 'x86_64'): (
         'lmoci-linux-x64',
-        'a22661745a682e6321cf61fabd6afbcbb10f77f188bae271c0c7db2b1870de65',
+        '1a49351530cfdfc14106cab0116ffd98e96b25d47a8e5cfeea6e42c0f92ad73c',
     ),
     ('linux', 'aarch64'): (
         'lmoci-linux-arm64',
-        'de8b053c6ff8cf683f0fa079a332c8bd69569911b989263a88ca0506feca85f8',
+        '4dcae2d35e3b3e60b69056dc05efddf40f9132af6da65b7d08b6d16a2f68e3c6',
     ),
     ('darwin', 'arm64'): (
         'lmoci-macos-arm64',
-        'efa7de19c90e26adde453ecb5a0512308cea9c3fd47bc6fa7d300f277217106a',
+        '4bb2d66f8be1560a92ee738c3b0d1048810840ed8e7b7d8643fed9bdb1db6ffc',
     ),
     ('darwin', 'x86_64'): (
         'lmoci-macos-x64',
-        '5e565afbaf590f63f553bb5cdda7dd854c1d2df7ff8507ae12383452a00015f9',
+        '05a7058b90fc3ba8fee2d1105ae9e588f112d1c0786d7475304e5de41fd10bca',
     ),
     ('windows', 'amd64'): (
         'lmoci-windows-x64.exe',
-        '3f5419d4049928bd6ae1738e7b5ad0ad25ee43f73dfb5b7380b0f2d3779f2326',
+        '53e8055fffed485449a1defff8ab855da2fdba7ea2f940304fcd2a93a634082f',
     ),
 }
 
@@ -237,10 +237,23 @@ def request(method, path, body=None, status=200, headers=None, tenancy=TENANCY, 
         return content, response.headers
 
 
-def signed_request(directory, method, path, key_id, priv_path, body=None, status=200, tamper_body=None):
+def signed_request(
+    directory,
+    method,
+    path,
+    key_id,
+    priv_path,
+    body=None,
+    status=200,
+    tamper_body=None,
+    target_port=None,
+    tamper_signature=False,
+):
     import base64
     date_str = 'Thu, 29 Oct 2026 18:00:00 GMT'
-    host_str = f'127.0.0.1:{port}'
+    eff_port = port if target_port is None else target_port
+    eff_endpoint = f'http://127.0.0.1:{eff_port}'
+    host_str = f'127.0.0.1:{eff_port}'
     req_headers = {
         'Date': date_str,
         'Host': host_str,
@@ -276,6 +289,10 @@ def signed_request(directory, method, path, key_id, priv_path, body=None, status
         ]
 
     sig_b64 = sign_bytes_rsa_sha256(directory, priv_path, '\n'.join(signing_lines))
+    if tamper_signature:
+        raw_sig = bytearray(base64.b64decode(sig_b64))
+        raw_sig[0] ^= 0x01
+        sig_b64 = base64.b64encode(bytes(raw_sig)).decode('ascii')
     req_headers['Authorization'] = (
         f'Signature version="1",keyId="{key_id}",algorithm="rsa-sha256",'
         f'headers="{signed_headers}",signature="{sig_b64}"'
@@ -283,7 +300,7 @@ def signed_request(directory, method, path, key_id, priv_path, body=None, status
     wire_body = tamper_body if tamper_body is not None else (raw_bytes if body is not None else None)
     if tamper_body is not None:
         req_headers['Content-Length'] = str(len(tamper_body))
-    req = urllib.request.Request(endpoint + path, data=wire_body, method=method, headers=req_headers)
+    req = urllib.request.Request(eff_endpoint + path, data=wire_body, method=method, headers=req_headers)
     try:
         response = opener.open(req, timeout=15)
     except urllib.error.HTTPError as error:
@@ -569,14 +586,20 @@ def run_template_lms_checks(lmoci_bin, directory):
         timeout=30,
     )
     if schema_probe.returncode != 0:
+        if os.environ.get('LMSCRIPT_REQUIRED') == '1':
+            raise AssertionError(f'lmoci --lmcode-schema failed: {schema_probe.stderr}')
         print('SKIP templates.lms invocation: pinned lmoci does not expose the current lmcode schema protocol')
         return None
     try:
         schema_data = json.loads(schema_probe.stdout)
-    except json.JSONDecodeError:
+    except json.JSONDecodeError as exc:
+        if os.environ.get('LMSCRIPT_REQUIRED') == '1':
+            raise AssertionError(f'lmoci returned invalid lmcode schema: {exc}') from exc
         print('SKIP templates.lms invocation: pinned lmoci returned an invalid lmcode schema')
         return None
     if schema_data.get('dsl.schema') != 2:
+        if os.environ.get('LMSCRIPT_REQUIRED') == '1':
+            raise AssertionError(f'lmoci schema version unsupported: {schema_data.get("dsl.schema")}')
         print('SKIP templates.lms invocation: pinned lmoci schema version is not supported')
         return None
     schema_out = schema_probe.stdout
@@ -586,7 +609,7 @@ def run_template_lms_checks(lmoci_bin, directory):
 
     tmpl_dir = directory / 'lms-templates'
     tmpl_dir.mkdir(exist_ok=True)
-    generate_rsa_keypair(tmpl_dir, 'admin')
+    admin_priv, _, _, _ = generate_rsa_keypair(tmpl_dir, 'admin')
     generate_rsa_keypair(tmpl_dir, 'reader')
     generate_rsa_keypair(tmpl_dir, 'wrong')
 
@@ -603,7 +626,7 @@ def run_template_lms_checks(lmoci_bin, directory):
         'USERPROFILE': str(tmpl_dir),
     }
 
-    # Phase 1: generate templated-auth-config.json from _json_ block in templates.lms
+    # Phase 1: generate initial & rotated _json_ auth-config files from templates.lms
     prep = subprocess.run(
         lms_cmd_prefix + [lms_file, 'prepare-auth', str(tmpl_dir), lmoci_bin, str(open_p), str(enforce_p)],
         env=lms_env,
@@ -615,13 +638,16 @@ def run_template_lms_checks(lmoci_bin, directory):
     assert prep.returncode == 0, (prep.returncode, prep.stdout, prep.stderr)
     prep_info = json.loads(prep.stdout.strip().splitlines()[-1])
     auth_cfg_file = Path(prep_info['auth_config'])
+    rotated_auth_cfg_file = Path(prep_info['rotated_auth_config'])
+    admin_key_id = prep_info['admin_key_id']
     assert auth_cfg_file.is_file(), auth_cfg_file
+    assert rotated_auth_cfg_file.is_file(), rotated_auth_cfg_file
 
-    # Phase 2: run full template-driven open + enforce mode scenario against running ocisim servers
+    # Phase 2: run full template-driven open + enforce mode scenario against persistent enforce server
     with running_server_on_port(
         enforce_p,
         tmpl_dir,
-        persistent=False,
+        persistent=True,
         subcommand='serve',
         extra_args=['--auth', 'enforce', '--auth-config', str(auth_cfg_file)],
     ):
@@ -635,7 +661,50 @@ def run_template_lms_checks(lmoci_bin, directory):
         )
         assert full.returncode == 0, (full.returncode, full.stdout, full.stderr)
         summary = json.loads(full.stdout.strip().splitlines()[-1])
-        assert summary.get('ok') is True and summary.get('quote_unicode_verified') is True, summary
+        assert (
+            summary.get('ok') is True
+            and summary.get('streaming_verified') is True
+            and summary.get('hostile_payload_verified') is True
+            and summary.get('quote_unicode_verified') is True
+        ), summary
+
+        # Negative auth via templated credential: 1-bit flipped OCI HTTP signature -> 401 NotAuthenticated
+        tampered_body, _ = signed_request(
+            tmpl_dir,
+            'GET',
+            '/n',
+            admin_key_id,
+            admin_priv,
+            status=401,
+            target_port=enforce_p,
+            tamper_signature=True,
+        )
+        tampered_err = json.loads(tampered_body)
+        assert tampered_err.get('code') == 'NotAuthenticated', tampered_err
+
+    # Phase 3: policy rotation — restart ocisim with rotated _json_ auth-config and assert reader get-object flips ALLOWED -> DENIED (403)
+    with running_server_on_port(
+        enforce_p,
+        tmpl_dir,
+        persistent=True,
+        subcommand='serve',
+        extra_args=['--auth', 'enforce', '--auth-config', str(rotated_auth_cfg_file)],
+    ):
+        rot = subprocess.run(
+            lms_cmd_prefix + [lms_file, 'rotated-verify', str(tmpl_dir), lmoci_bin, str(open_p), str(enforce_p)],
+            env=lms_env,
+            cwd=tmpl_dir,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+        assert rot.returncode == 0, (rot.returncode, rot.stdout, rot.stderr)
+        rot_summary = json.loads(rot.stdout.strip().splitlines()[-1])
+        assert (
+            rot_summary.get('ok') is True
+            and rot_summary.get('reader_get_flipped_to_403') is True
+            and rot_summary.get('admin_get_byte_identical') is True
+        ), rot_summary
     return Path(lmscript_bin).name
 
 
@@ -789,7 +858,9 @@ with tempfile.TemporaryDirectory(prefix='ocisim-test-') as tmp:
         checks.append('lmoci open-mode full round trip (OS, IAM, Queue)')
         lms_used = run_template_lms_checks(lmoci_bin, directory)
         if lms_used:
-            checks.append(f'examples/templates.lms _json_ + expand() open & enforce round trip ({lms_used})')
+            checks.append(
+                f'examples/templates.lms _json_ + expand() open/enforce, Streaming, hostile payload, bit-flipped 401 & policy rotation ({lms_used})'
+            )
         if run_oci_cli_checks(directory):
             checks.append('oci-cli bucket/object/iam round trip')
 

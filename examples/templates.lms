@@ -1,8 +1,9 @@
-# Wave 12 template-driven integration for ocisim + lmoci.
+# Wave 12/13 template-driven integration for ocisim + lmoci.
 # Demonstrates:
-#   1. _json_ template blocks (multi-line, comments, standalone typed values, in-string quote/unicode interpolation)
-#   2. expand() for non-JSON text (URLs, Object Storage keys, OCI keyIds, OCI IAM policy statements)
-#   3. lmcode execution against a manifest-capable lmoci host in open and enforce modes
+#   1. _json_ template blocks (multi-line, comments, standalone typed values, in-string quote/backslash/unicode/literal-${opaque} interpolation)
+#   2. expand() for non-JSON text (URLs, Object Storage keys, Stream partition keys, OCI keyIds, OCI IAM policy statements)
+#   3. lmcode execution against a manifest-capable lmoci host (Object Storage, IAM, Queue, Streaming)
+#   4. Enforced auth + policy rotation (initial _json_ auth_config vs rotated _json_ auth_config)
 
 mode = coalesce(ARGV[0], "full");
 work_dir = coalesce(ARGV[1], ".");
@@ -22,10 +23,11 @@ bucket_name = "ocisim-templated-bkt";
 env_name = "staging";
 service_name = "billing";
 batch_count = 3;
-tags = ["templated", "wave12", "oci-sim"];
-pipeline_quote = "OCI \"Quoted\" Pipeline — 雪 / 🚀";
+tags = ["templated", "wave13", "oci-sim"];
+# Hostile-content fixture: double quotes, backslash, Unicode, and literal ${opaque} marker.
+pipeline_quote = "OCI \"Quoted\" \\ Path — 雪 / 🚀; literal ${opaque}";
 
-# Non-JSON text templates via expand(): URLs, object paths, keyIds, and OCI IAM policy statements.
+# Non-JSON text templates via expand(): URLs, object paths, stream partition key, keyIds, and OCI IAM policy statements.
 open_endpoint = expand("http://127.0.0.1:${port}", {port: open_port});
 enforce_endpoint = expand("http://127.0.0.1:${port}", {port: enforce_port});
 admin_key_id = expand("${tenancy}/${user}/${fp}", {tenancy: tenancy_id, user: admin_user, fp: admin_fp});
@@ -34,8 +36,9 @@ reader_key_id = expand("${tenancy}/${user}/${fp}", {tenancy: tenancy_id, user: r
 config_key = expand("tenants/${env}/${svc}/config-v${ver}.json", {env: env_name, svc: service_name, ver: "1"});
 manifest_key = expand("tenants/${env}/${svc}/manifest-v${ver}.json", {env: env_name, svc: service_name, ver: "1"});
 renamed_manifest_key = expand("tenants/${env}/${svc}/manifest-final-v${ver}.json", {env: env_name, svc: service_name, ver: "1"});
+stream_partition_key = expand("partition-${env}-${svc}", {env: env_name, svc: service_name});
 bucket_resource_glob = expand("bucket:${bkt}", {bkt: bucket_name});
-object_resource_glob = expand("bucket:${bkt}/object:tenants/${env}/*", {bkt: bucket_name, env: env_name});
+object_resource_glob = expand("bucket:${bkt}/object:tenants/${env}/**", {bkt: bucket_name, env: env_name});
 
 oci_admin_stmt = expand("Allow group ${grp} to manage all-resources in tenancy", {grp: admin_group});
 oci_reader_stmt = expand(
@@ -43,12 +46,27 @@ oci_reader_stmt = expand(
   {grp: reader_group, bkt: bucket_name}
 );
 
+# Verify no unexpanded template placeholders remain in any expand() output.
+assert(!contains(open_endpoint, "${"), "open_endpoint has leftover placeholder");
+assert(!contains(enforce_endpoint, "${"), "enforce_endpoint has leftover placeholder");
+assert(!contains(admin_key_id, "${"), "admin_key_id has leftover placeholder");
+assert(!contains(reader_key_id, "${"), "reader_key_id has leftover placeholder");
+assert(!contains(config_key, "${"), "config_key has leftover placeholder");
+assert(!contains(manifest_key, "${"), "manifest_key has leftover placeholder");
+assert(!contains(renamed_manifest_key, "${"), "renamed_manifest_key has leftover placeholder");
+assert(!contains(stream_partition_key, "${"), "stream_partition_key has leftover placeholder");
+assert(!contains(bucket_resource_glob, "${"), "bucket_resource_glob has leftover placeholder");
+assert(!contains(object_resource_glob, "${"), "object_resource_glob has leftover placeholder");
+assert(!contains(oci_admin_stmt, "${"), "oci_admin_stmt has leftover placeholder");
+assert(!contains(oci_reader_stmt, "${"), "oci_reader_stmt has leftover placeholder");
+
 admin_pub_path = path_join(work_dir, "admin-public.pem");
 admin_priv_path = path_join(work_dir, "admin-private.pem");
 reader_pub_path = path_join(work_dir, "reader-public.pem");
 reader_priv_path = path_join(work_dir, "reader-private.pem");
 wrong_priv_path = path_join(work_dir, "wrong-private.pem");
 auth_config_path = path_join(work_dir, "templated-auth-config.json");
+rotated_auth_config_path = path_join(work_dir, "templated-auth-config-rotated.json");
 
 admin_pub_pem = if_else(file_exists(admin_pub_path), trim(read_file(admin_pub_path)), "PUBLIC_KEY_PLACEHOLDER");
 reader_pub_pem = if_else(file_exists(reader_pub_path), trim(read_file(reader_pub_path)), "PUBLIC_KEY_PLACEHOLDER");
@@ -56,8 +74,7 @@ reader_pub_pem = if_else(file_exists(reader_pub_path), trim(read_file(reader_pub
 reader_allowed_actions = ["oci:os:Get*", "oci:os:Head*", "oci:os:List*"];
 reader_allowed_resources = ["namespace:*", bucket_resource_glob, object_resource_glob];
 
-# A. Permission/policy JSON authored with a _json_ template block and written to ocisim's --auth-config file.
-# Multi-line _json_ block for ocisim --auth-config (no manual string escaping needed)
+# A. Initial permission/policy JSON authored with a _json_ template block and written to ocisim's --auth-config file.
 auth_config = _json_;
 {
   "credentials": [
@@ -90,12 +107,66 @@ auth_config = _json_;
   ]
 }
 end _json_
+auth_config = auth_config.value();
+
+# B. Rotated permission/policy JSON authored independently with a second _json_ block:
+#    tightens TemplateReaders by adding an explicit Deny on oci:os:GetObject for the templated object prefix.
+rotated_auth_config = _json_;
+{
+  "credentials": [
+    {
+      "keyId": ${admin_key_id},
+      "publicKeyPem": ${admin_pub_pem},
+      "groups": [${admin_group}],
+      "statements": [
+        ${oci_admin_stmt}
+      ]
+    },
+    {
+      "keyId": ${reader_key_id},
+      "publicKeyPem": ${reader_pub_pem},
+      "groups": [${reader_group}],
+      "statements": [
+        ${oci_reader_stmt}
+      ],
+      "policy": {
+        "Version": "2026-01-01",
+        "Statement": [
+          {
+            "Effect": "Allow",
+            "Action": ${reader_allowed_actions},
+            "Resource": ${reader_allowed_resources}
+          },
+          {
+            "Effect": "Deny",
+            "Action": "oci:os:GetObject",
+            "Resource": ${object_resource_glob}
+          }
+        ]
+      }
+    }
+  ]
+}
+end _json_
+rotated_auth_config = rotated_auth_config.value();
+
+assert(!contains(json_stringify(auth_config), "${"), "auth_config contains leftover placeholder");
+assert(!contains(json_stringify(rotated_auth_config), "${"), "rotated_auth_config contains leftover placeholder");
 
 write_json(auth_config_path, auth_config, 2);
+write_json(rotated_auth_config_path, rotated_auth_config, 2);
 assert(file_exists(auth_config_path), "auth_config file must be written");
+assert(file_exists(rotated_auth_config_path), "rotated_auth_config file must be written");
 
 if (mode == "prepare-auth") {
-  println(json_stringify({ok: true, phase: "prepare-auth", auth_config: auth_config_path}));
+  println(json_stringify({
+    ok: true,
+    phase: "prepare-auth",
+    auth_config: auth_config_path,
+    rotated_auth_config: rotated_auth_config_path,
+    admin_key_id: admin_key_id,
+    reader_key_id: reader_key_id
+  }));
   exit(0);
 }
 
@@ -104,12 +175,13 @@ freeform_tags = _json_;
 {
   "environment": ${env_name},
   "service": ${service_name},
-  "managedBy": "lmscript-wave12"
+  "managedBy": "lmscript-wave13"
 }
 end _json_
+freeform_tags = freeform_tags.value();
+assert(!contains(json_stringify(freeform_tags), "${"), "freeform_tags contains leftover placeholder");
 
-# 1. Object Storage config payload with standalone typed values + in-string quote/unicode interpolation
-# Quotes and Unicode inside ${pipeline_quote} are auto-escaped safely by _json_
+# 1. Object Storage config payload with standalone typed values + in-string hostile interpolation
 config_payload = _json_;
 {
   "bucket": ${bucket_name},
@@ -120,6 +192,7 @@ config_payload = _json_;
   "note": "created by ${pipeline_quote} for ${service_name}"
 }
 end _json_
+config_payload = config_payload.value();
 
 # 2. Object Storage artifact manifest payload
 manifest_payload = _json_;
@@ -136,6 +209,7 @@ manifest_payload = _json_;
   ]
 }
 end _json_
+manifest_payload = manifest_payload.value();
 
 # 3. OCI Queue event notification payload
 queue_event_payload = _json_;
@@ -148,24 +222,87 @@ queue_event_payload = _json_;
   "summary": "queued event from ${pipeline_quote}"
 }
 end _json_
+queue_event_payload = queue_event_payload.value();
+
+# 4. OCI Streaming telemetry payload (new service family for Wave 13) with the hostile string preserved verbatim
+stream_event_payload = _json_;
+{
+  "streamEvent": "com.oraclecloud.streaming.telemetry",
+  "partitionKey": ${stream_partition_key},
+  "bucketName": ${bucket_name},
+  "count": ${batch_count},
+  "tags": ${tags},
+  "freeformTags": ${freeform_tags},
+  "rawMarker": ${pipeline_quote},
+  "note": "streamed by ${pipeline_quote} in ${env_name}"
+}
+end _json_
+stream_event_payload = stream_event_payload.value();
 
 config_json_text = json_stringify(config_payload);
 manifest_json_text = json_stringify(manifest_payload);
 queue_event_text = json_stringify(queue_event_payload);
+stream_event_text = json_stringify(stream_event_payload);
 
-# Compile and run a typed lmoci DSL program driving 5 representative API calls against open-mode ocisim:
-#   (1) bucket_create + object_put (config_payload)
-#   (2) object_put (manifest_payload) + object_rename
-#   (3) object_get + object_list
-#   (4) queue creation + queue_put + queue_receive + queue_delete_message
-#   (5) iam compartment creation + analyze_policy + cleanup
+# Assert no unexpanded placeholders remain (only the intentional literal "${opaque}" marker may appear).
+assert(contains(config_json_text, "${opaque}"), "config payload must keep literal ${opaque}");
+assert(!contains(replace(config_json_text, "${opaque}", ""), "${"), "config payload has leftover placeholder");
+assert(contains(manifest_json_text, "${opaque}"), "manifest payload must keep literal ${opaque}");
+assert(!contains(replace(manifest_json_text, "${opaque}", ""), "${"), "manifest payload has leftover placeholder");
+assert(contains(queue_event_text, "${opaque}"), "queue payload must keep literal ${opaque}");
+assert(!contains(replace(queue_event_text, "${opaque}", ""), "${"), "queue payload has leftover placeholder");
+assert(contains(stream_event_text, "${opaque}"), "stream payload must keep literal ${opaque}");
+assert(!contains(replace(replace(stream_event_text, "${opaque}", ""), "${opaque}", ""), "${"), "stream payload has leftover placeholder");
+
+if (mode == "rotated-verify") {
+  # After ocisim restarts with rotated_auth_config:
+  # 1. Exact same TemplateReaders get-object call that succeeded before rotation must now flip to DENIED (403).
+  set_env("LMOCI_TENANCY", tenancy_id);
+  set_env("LMOCI_USER", reader_user);
+  set_env("LMOCI_FINGERPRINT", reader_fp);
+  set_env("LMOCI_PRIVATE_KEY_FILE", reader_priv_path);
+
+  rot_denied_get = system([lmoci_bin, "os", "get-object", bucket_name, config_key, "--endpoint", enforce_endpoint]);
+  assert(rot_denied_get.code == 3, "rotated reader get-object must exit with code 3");
+  rot_denied_env = json_parse(rot_denied_get.stdout);
+  assert(getbool(rot_denied_env, "ok") == false, "rotated denied response must have ok=false");
+  assert(contains(getstr(rot_denied_env, "error.message"), "HTTP 403"), "rotated denied error must report HTTP 403");
+  assert(contains(getstr(rot_denied_env, "error.message"), "NotAuthorizedOrNotFound"), "rotated denied error must report NotAuthorizedOrNotFound");
+
+  # 2. Verify TemplateAdmins still reads the persisted object byte-identically (proving policy rotation caused the denial).
+  set_env("LMOCI_USER", admin_user);
+  set_env("LMOCI_FINGERPRINT", admin_fp);
+  set_env("LMOCI_PRIVATE_KEY_FILE", admin_priv_path);
+
+  rot_admin_get = system([lmoci_bin, "os", "get-object", bucket_name, config_key, "--endpoint", enforce_endpoint]);
+  assert(rot_admin_get.code == 0, "rotated admin get-object must still succeed: " + rot_admin_get.stdout);
+  rot_admin_env = json_parse(rot_admin_get.stdout);
+  assert(getbool(rot_admin_env, "ok") == true, "rotated admin get-object ok must be true");
+  assert(getstr(rot_admin_env, "result.content") == config_json_text, "rotated admin object content must match byte-for-byte");
+
+  println(json_stringify({
+    ok: true,
+    phase: "rotated-verify",
+    reader_get_flipped_to_403: true,
+    admin_get_byte_identical: true
+  }));
+  exit(0);
+}
+
+# Compile and run a typed lmoci lmcode program driving 6 representative API families against open-mode ocisim:
+#   (1) IAM compartment creation + analyze_policy
+#   (2) Object Storage bucket_create + object_put (config_payload & manifest_payload)
+#   (3) Object Storage object_rename + object_list + object_get (byte-identical)
+#   (4) OCI Queue creation + queue_put + queue_receive (byte-identical) + queue_delete_message
+#   (5) OCI Streaming creation + stream_put + stream_cursor + stream_get_messages (byte-identical hostile payload)
+#   (6) Sandbox run.cleanup()
 oci_prog = _lmcode_ schema="../.cache/lmoci-schema.json";
 let cloud = oci.endpoint("us-ashburn-1", ${open_endpoint});
 check(!cloud.is_demo());
 let ns = cloud.namespace();
 check(ns == "floci-local");
 
-let run = cloud.run("w12tmpl", "ledgers");
+let run = cloud.run("w13tmpl", "ledgers");
 let comp = run.compartment("stagecomp");
 check(comp.get("status") == "ACTIVE");
 
@@ -191,6 +328,9 @@ check(listed.len() == 2);
 let got_cfg = cloud.object_get(${bucket_name}, ${config_key});
 check(got_cfg.get("content") == ${config_json_text});
 
+let got_man = cloud.object_get(${bucket_name}, ${renamed_manifest_key});
+check(got_man.get("content") == ${manifest_json_text});
+
 let q = run.queue("events");
 let qid = q.get("id");
 let q_put = cloud.queue_put(qid, ${queue_event_text});
@@ -202,22 +342,42 @@ check(first_msg.get("content") == ${queue_event_text});
 let q_ack = cloud.queue_delete_message(qid, first_msg.get("receipt"));
 check(q_ack.get("deleted") == "true");
 
+let stream = run.stream("telemetry");
+let sid = stream.get("id");
+let s_put = cloud.stream_put(sid, ${stream_partition_key}, ${stream_event_text});
+check(s_put.number("failures") == 0);
+let s_cur = cloud.stream_cursor(sid, "0", "TRIM_HORIZON");
+let cursor_val = s_cur.get("cursor");
+check(str_len(cursor_val) > 0);
+let s_msgs = cloud.stream_get_messages(sid, cursor_val);
+check(s_msgs.len() == 1);
+check(s_msgs.at(0).get("key") == ${stream_partition_key});
+check(s_msgs.at(0).get("value") == ${stream_event_text});
+
 run.cleanup();
 check(run.remaining() == 0);
 end _lmcode_
 
-open_lmcode_run = run_lmcode(oci_prog, {command:[lmoci_bin, "--lmcode", "$DSLFILE", "--endpoint", open_endpoint]});
+open_lmcode_run = run_lmcode(oci_prog, {command:[lmoci_bin, "--lmcode", "$DSLFILE"]});
 assert(open_lmcode_run.ok, "open-mode lmoci lmcode execution failed: " + json_stringify(open_lmcode_run));
 
-# Verify the stored JSON object from open-mode ocisim via lmoci CLI and assert parsed fields
+# Verify the stored JSON objects from open-mode ocisim via lmoci CLI and assert byte-identical content + parsed fields
 open_get = system([lmoci_bin, "os", "get-object", bucket_name, config_key, "--endpoint", open_endpoint]);
 assert(open_get.code == 0, "open-mode get-object failed");
 open_env = json_parse(open_get.stdout);
 assert(getbool(open_env, "ok") == true, "open-mode envelope must have ok=true");
-stored_cfg = json_parse(getstr(open_env, "result.content"));
+open_raw_cfg = getstr(open_env, "result.content");
+assert(open_raw_cfg == config_json_text, "open-mode stored config must match byte-for-byte");
+stored_cfg = json_parse(open_raw_cfg);
 assert(getnum(stored_cfg, "count") == batch_count, "stored count mismatch");
 assert(getstr(stored_cfg, "freeformTags.environment") == env_name, "stored tag mismatch");
-assert(contains(getstr(stored_cfg, "note"), pipeline_quote), "stored note must preserve quotes and unicode");
+assert(getstr(stored_cfg, "note") == "created by " + pipeline_quote + " for " + service_name, "stored note must preserve hostile payload verbatim");
+
+open_get_man = system([lmoci_bin, "os", "get-object", bucket_name, renamed_manifest_key, "--endpoint", open_endpoint]);
+assert(open_get_man.code == 0, "open-mode get-object manifest failed");
+open_man_env = json_parse(open_get_man.stdout);
+assert(getbool(open_man_env, "ok") == true, "open-mode manifest envelope must have ok=true");
+assert(getstr(open_man_env, "result.content") == manifest_json_text, "open-mode stored manifest must match byte-for-byte");
 
 # Clean up open-mode bucket objects
 assert(system([lmoci_bin, "os", "delete-object", bucket_name, config_key, "--endpoint", open_endpoint]).code == 0);
@@ -237,7 +397,7 @@ assert(enf_create.code == 0, "enforce-mode admin create-bucket failed: " + enf_c
 enf_put = system([lmoci_bin, "os", "put-object", bucket_name, config_key, "--content", config_json_text, "--endpoint", enforce_endpoint]);
 assert(enf_put.code == 0, "enforce-mode admin put-object failed: " + enf_put.stdout);
 
-# 2. Switch to TemplateReaders: allowed call (get-object on templated key) must succeed
+# 2. Switch to TemplateReaders: allowed call (get-object on templated key) must succeed with byte-identical content
 set_env("LMOCI_USER", reader_user);
 set_env("LMOCI_FINGERPRINT", reader_fp);
 set_env("LMOCI_PRIVATE_KEY_FILE", reader_priv_path);
@@ -246,8 +406,10 @@ enf_get = system([lmoci_bin, "os", "get-object", bucket_name, config_key, "--end
 assert(enf_get.code == 0, "enforce-mode reader allowed get-object failed: " + enf_get.stdout);
 enf_get_env = json_parse(enf_get.stdout);
 assert(getbool(enf_get_env, "ok") == true, "enforce-mode reader get-object ok must be true");
-enf_stored_cfg = json_parse(getstr(enf_get_env, "result.content"));
-assert(contains(getstr(enf_stored_cfg, "note"), pipeline_quote), "enforce-mode stored note must preserve quotes and unicode");
+enf_raw_cfg = getstr(enf_get_env, "result.content");
+assert(enf_raw_cfg == config_json_text, "enforce-mode stored config must match byte-for-byte");
+enf_stored_cfg = json_parse(enf_raw_cfg);
+assert(getstr(enf_stored_cfg, "note") == "created by " + pipeline_quote + " for " + service_name, "enforce-mode stored note must preserve hostile payload verbatim");
 
 # 3. Denied call (Layer 2 AuthZ): TemplateReaders attempting put-object must fail with HTTP 403 NotAuthorizedOrNotFound
 enf_denied_put = system([lmoci_bin, "os", "put-object", bucket_name, manifest_key, "--content", manifest_json_text, "--endpoint", enforce_endpoint]);
@@ -273,5 +435,7 @@ println(json_stringify({
   templated_bucket: bucket_name,
   templated_config_key: config_key,
   templated_manifest_key: renamed_manifest_key,
+  streaming_verified: true,
+  hostile_payload_verified: true,
   quote_unicode_verified: true
 }));
