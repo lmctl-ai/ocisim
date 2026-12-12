@@ -2,6 +2,13 @@
 
 ocisim is a local OCI (Oracle Cloud Infrastructure) emulator on 127.0.0.1:4599, shipped as one native executable. It overlays ocisim sources on a pinned floci-oci upstream (`upstream.lock.json`, license in `FLOCI-LICENSE`).
 
+## Relationships
+
+```repo-map
+repo: lmctl-ai/ocisim
+tests: lmctl-ai/lmoci   # CI lmoci integration
+```
+
 ## Start here
 
 Read `durable-memory/index.md` first, then the chapter for your task. Read `README.md` for usage and the auth modes.
